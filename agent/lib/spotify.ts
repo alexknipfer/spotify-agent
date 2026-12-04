@@ -50,7 +50,35 @@ const TOP_TRACKS_TIME_RANGES: Record<TopTracksTimeRange, string> = {
   last_12_months: "long_term",
 };
 
+const createPlaylistResponseSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  external_urls: z.object({ spotify: z.string().optional() }).optional(),
+});
+
 export type SpotifyTrack = z.infer<typeof trackSchema>;
+
+export const MAX_PLAYLIST_TRACKS = 20;
+
+export const playlistSourceSchema = z.union([
+  z.object({ artist: z.string().min(1) }),
+  z.object({ genre: z.string().min(1) }),
+]);
+
+export type PlaylistSource = z.infer<typeof playlistSourceSchema>;
+
+// Spotify caps search at 10 results per request (offset up to 1000).
+const SEARCH_PAGE_SIZE = 10;
+const MAX_SEARCH_PAGES = 5;
+const MAX_TRACKS_PER_GENRE_ARTIST = 2;
+
+export function describePlaylistSource(source: PlaylistSource) {
+  return "artist" in source ? source.artist : source.genre;
+}
+
+function normalize(value: string) {
+  return value.trim().toLowerCase();
+}
 
 export async function getSpotifyClient(ctx: ToolContext) {
   const { token } = await ctx.getToken(spotifyAuth);
@@ -123,10 +151,6 @@ export async function getSpotifyClient(ctx: ToolContext) {
     throw new Error(`Spotify ${action} failed (${res.status}).`);
   }
 
-  function normalize(value: string) {
-    return value.trim().toLowerCase();
-  }
-
   async function getProfile() {
     const res = await request("/me");
     ensureOk(res, "profile request");
@@ -142,12 +166,14 @@ export async function getSpotifyClient(ctx: ToolContext) {
 
   async function searchTracks(
     query: string,
-    limit = 10,
+    limit = SEARCH_PAGE_SIZE,
+    offset = 0,
   ): Promise<SpotifyTrack[]> {
     const response = await request("/search", {
       q: query,
       type: "track",
-      limit: String(limit),
+      limit: String(Math.min(limit, SEARCH_PAGE_SIZE)),
+      offset: String(offset),
     });
 
     ensureOk(response, "search");
@@ -237,6 +263,192 @@ export async function getSpotifyClient(ctx: ToolContext) {
     return body.items;
   }
 
+  async function createPlaylist({
+    name,
+    description,
+    isPublic,
+  }: {
+    name: string;
+    description?: string;
+    isPublic: boolean;
+  }) {
+    const res = await request(
+      "/me/playlists",
+      {},
+      { method: "POST", json: { name, description, public: isPublic } },
+    );
+
+    ensureOk(res, "playlist creation");
+
+    const playlist = createPlaylistResponseSchema.parse(await readJson(res));
+
+    return {
+      id: playlist.id,
+      uri: `spotify:playlist:${playlist.id}`,
+      name: playlist.name,
+      url: playlist.external_urls?.spotify,
+    };
+  }
+
+  async function playPlaylist(playlistUri: string) {
+    const res = await request(
+      "/me/player/play",
+      {},
+      { method: "PUT", json: { context_uri: playlistUri } },
+    );
+
+    ensureOk(res, "playback request", { playback: true });
+  }
+
+  async function addTracksToPlaylist(playlistId: string, uris: string[]) {
+    const res = await request(
+      `/playlists/${encodeURIComponent(playlistId)}/items`,
+      {},
+      { method: "POST", json: { uris } },
+    );
+
+    ensureOk(res, "adding tracks to the playlist");
+  }
+
+  // Lazily yields unseen tracks for a source, paging through search results
+  // only as far as the consumer pulls. Marks yielded tracks in `seen` so
+  // sources never produce the same song twice.
+  async function* streamSourceTracks(
+    source: PlaylistSource,
+    seen: Set<string>,
+  ) {
+    const wantedArtist = "artist" in source ? normalize(source.artist) : null;
+    const term = describePlaylistSource(source).replaceAll('"', "");
+    const query = wantedArtist ? `artist:"${term}"` : `genre:"${term}"`;
+    const perArtist = new Map<string, number>();
+
+    for (let page = 0; page < MAX_SEARCH_PAGES; page++) {
+      const tracks = await searchTracks(
+        query,
+        SEARCH_PAGE_SIZE,
+        page * SEARCH_PAGE_SIZE,
+      );
+
+      if (tracks.length === 0) {
+        return;
+      }
+
+      for (const track of tracks) {
+        const primaryArtist = normalize(track.artists[0]?.name ?? "");
+
+        if (
+          wantedArtist &&
+          !track.artists.some((a) => normalize(a.name) === wantedArtist)
+        ) {
+          continue;
+        }
+
+        const titleKey = `${normalize(track.name)}|${primaryArtist}`;
+
+        if (seen.has(track.uri) || seen.has(titleKey)) {
+          continue;
+        }
+
+        // Keep genre playlists varied instead of dominated by one artist.
+        if (!wantedArtist) {
+          const count = perArtist.get(primaryArtist) ?? 0;
+
+          if (count >= MAX_TRACKS_PER_GENRE_ARTIST) {
+            continue;
+          }
+
+          perArtist.set(primaryArtist, count + 1);
+        }
+
+        seen.add(track.uri);
+        seen.add(titleKey);
+        yield track;
+      }
+    }
+  }
+
+  /**
+   * Splits `trackCount` evenly across the sources (earlier sources get the
+   * remainder), tops up from sources with spare tracks when another runs dry,
+   * and interleaves the result so sources alternate.
+   */
+  async function buildPlaylistTracks({
+    sources,
+    trackCount,
+  }: {
+    sources: PlaylistSource[];
+    trackCount: number;
+  }) {
+    const seen = new Set<string>();
+    const streams = sources.map((source) => streamSourceTracks(source, seen));
+    const picked: SpotifyTrack[][] = sources.map(() => []);
+    const exhausted = sources.map(() => false);
+
+    const base = Math.floor(trackCount / sources.length);
+    const remainder = trackCount % sources.length;
+    const quotas = sources.map(
+      (_, index) => base + (index < remainder ? 1 : 0),
+    );
+    console.log("base: ", base);
+    console.log("remaineder: ", remainder);
+    console.log("quotas: ", quotas);
+
+    async function take(index: number, count: number) {
+      let remaining = count;
+
+      while (remaining > 0 && !exhausted[index]) {
+        const next = await streams[index].next();
+        console.log("next: , ", next);
+
+        if (next.done) {
+          exhausted[index] = true;
+          return;
+        }
+
+        picked[index].push(next.value);
+        remaining--;
+      }
+    }
+
+    await Promise.all(quotas.map((quota, index) => take(index, quota)));
+
+    let missing = trackCount - picked.flat().length;
+
+    while (missing > 0 && exhausted.some((done) => !done)) {
+      for (let index = 0; index < sources.length && missing > 0; index++) {
+        if (exhausted[index]) {
+          continue;
+        }
+
+        const before = picked[index].length;
+        await take(index, 1);
+        missing -= picked[index].length - before;
+      }
+    }
+
+    const tracks: SpotifyTrack[] = [];
+    const longest = Math.max(...picked.map((list) => list.length));
+
+    for (let round = 0; round < longest; round++) {
+      for (const list of picked) {
+        const track = list[round];
+
+        if (track) {
+          tracks.push(track);
+        }
+      }
+    }
+
+    return {
+      tracks,
+      sources: sources.map((source, index) => ({
+        source: describePlaylistSource(source),
+        requested: quotas[index],
+        added: picked[index].length,
+      })),
+    };
+  }
+
   return {
     getProfile,
     searchTracks,
@@ -244,5 +456,9 @@ export async function getSpotifyClient(ctx: ToolContext) {
     addToQueue,
     getRecentlyPlayed,
     getTopTracks,
+    createPlaylist,
+    playPlaylist,
+    addTracksToPlaylist,
+    buildPlaylistTracks,
   };
 }
