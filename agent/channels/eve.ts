@@ -1,15 +1,12 @@
-import {
-  type AuthFn,
-  localDev,
-  placeholderAuth,
-  vercelOidc,
-} from "eve/channels/auth";
-import { eveChannel } from "eve/channels/eve";
+import { localDev, placeholderAuth, vercelOidc } from "eve/channels/auth";
+import { type EveAuthFn, eveChannel } from "eve/channels/eve";
 
 // Per-user connections (like Spotify) need a user identity. `localDev()` keeps
 // its safety checks (dev server only, loopback only); we only upgrade the
 // caller it accepts to a stable user so OAuth tokens have someone to bind to.
-function localDevUser(): AuthFn<Request> {
+// Local callers may also replace tools with stubs and read agent info, which
+// `eve eval` relies on.
+function localDevUser(): EveAuthFn {
   const authenticate = localDev();
   return async (request) => {
     const caller = await authenticate(request);
@@ -19,6 +16,8 @@ function localDevUser(): AuthFn<Request> {
       authenticator: "local-dev",
       principalId: "local-dev-user",
       principalType: "user",
+      allowToolStubs: true,
+      allowAgentInfo: true,
     };
   };
 }
