@@ -4,7 +4,7 @@ import { getSpotifyClient, topTracksTimeRangeSchema } from "#lib/spotify.js";
 
 export default defineTool({
   description:
-    "Get the signed-in user's top Spotify tracks, most listened to first, for a time period. Spotify only supports three fixed windows: last_4_weeks, last_6_months and last_12_months. Custom date ranges are not supported, so pick the closest window (e.g. 'this month' -> last_4_weeks, 'this year' -> last_12_months) and tell the user which window was used. Prompts the user to sign in to Spotify if needed.",
+    "Get the user's top Spotify tracks. Use this for any question about their top or most played songs, even when a month or period is mentioned (e.g. 'top songs in March'). Spotify only offers last_4_weeks, last_6_months and last_12_months, so always call the tool with the closest window and tell the user which one was used. Prompts the user to sign in to Spotify if needed.",
   inputSchema: z.object({
     timeRange: topTracksTimeRangeSchema
       .default("last_4_weeks")
