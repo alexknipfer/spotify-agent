@@ -1,0 +1,123 @@
+name: Evals
+
+on:
+  pull_request:
+
+concurrency:
+  group: evals-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  evals:
+    # Fork PRs don't get secrets, so only run for branches in this repo.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.23.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+
+      - name: Check secrets
+        run: |
+          for name in ANTHROPIC_API_KEY AI_GATEWAY_API_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository secret $name is empty or not set"
+              exit 1
+            fi
+          done
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+
+      - id: evals
+        continue-on-error: true
+        run: pnpm eve eval --strict --exclude-tag known-gap --junit .eve/junit.xml
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: eve-evals
+          path: .eve/evals/
+          include-hidden-files: true
+
+      - uses: actions/github-script@v7
+        if: always()
+        with:
+          script: |
+            const fs = require("fs");
+            const marker = "<!-- eve-evals -->";
+            const root = ".eve/evals";
+            const runs = fs.existsSync(root) ? fs.readdirSync(root).sort() : [];
+            let body = `${marker}\n## Eval results\n\n`;
+
+            if (runs.length === 0) {
+              body += "The evals produced no results. Check the workflow run.\n";
+            } else {
+              const summary = JSON.parse(
+                fs.readFileSync(`${root}/${runs.at(-1)}/summary.json`, "utf8"),
+              );
+              const byId = new Map();
+              for (const e of summary.evals) {
+                const rows = byId.get(e.id) ?? [];
+                rows.push(e);
+                byId.set(e.id, rows);
+              }
+              body += `**${summary.passed} passed, ${summary.failed} failed, ${summary.scored} below threshold** (${summary.totalEvals} runs)\n\n`;
+              body += "| Eval | Passed | Failures |\n|---|---|---|\n";
+              for (const [id, rows] of [...byId].sort()) {
+                const ok = rows.filter((r) => r.verdict === "passed").length;
+                const failures = [
+                  ...new Set(
+                    rows.flatMap((r) =>
+                      (r.assertions ?? [])
+                        .filter((a) => a.passed === false || a.errored)
+                        .map((a) => a.name),
+                    ),
+                  ),
+                ].join(", ");
+                body += `| ${ok === rows.length ? "✅" : "❌"} \`${id}\` | ${ok}/${rows.length} | ${failures} |\n`;
+              }
+            }
+            body += `\n[Full artifacts](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})`;
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+            });
+            const existing = comments.find((c) => c.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
+
+      - if: steps.evals.outcome == 'failure'
+        run: exit 1

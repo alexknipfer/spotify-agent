@@ -24,37 +24,43 @@ export const whoamiStub = {
   },
 } satisfies ToolStub;
 
+const TOP_TRACKS = [
+  ["Fast Car", "Luke Combs", "Gettin' Old"],
+  ["Thought You Should Know", "Morgan Wallen", "One Thing At A Time"],
+  ["Yours", "Russell Dickerson", "Yours"],
+  ["Hurricane", "Luke Combs", "This One's for You"],
+  ["Last Night", "Morgan Wallen", "One Thing At A Time"],
+  ["Blue Tacoma", "Russell Dickerson", "Yours"],
+  ["Beautiful Crazy", "Luke Combs", "What You See Is What You Get"],
+  ["Sand in My Boots", "Morgan Wallen", "Dangerous: The Double Album"],
+  ["Every Little Thing", "Russell Dickerson", "Southern Symphony"],
+  ["When It Rains It Pours", "Luke Combs", "This One's for You"],
+  ["Whiskey Glasses", "Morgan Wallen", "If I Know Me"],
+  ["Love You Like I Used To", "Russell Dickerson", "Southern Symphony"],
+  ["Beer Never Broke My Heart", "Luke Combs", "What You See Is What You Get"],
+  ["Wasted on You", "Morgan Wallen", "Dangerous: The Double Album"],
+  ["Home Sweet", "Russell Dickerson", "Yours"],
+  ["Where the Wild Things Are", "Luke Combs", "Gettin' Old"],
+  ["You Proof", "Morgan Wallen", "One Thing At A Time"],
+  ["Superman", "Russell Dickerson", "Yours"],
+  ["Cold as You", "Luke Combs", "This One's for You"],
+  ["Cover Me Up", "Morgan Wallen", "Dangerous: The Double Album"],
+].map(([track, artist, album], index) => ({
+  rank: index + 1,
+  track,
+  artists: [artist],
+  album,
+  uri: `spotify:track:${index + 1}`,
+}));
+
+// One unconditional rule, so a session never reports unused stubs. The
+// response omits `timeRange` because a canned window that disagrees with the
+// request makes careful models retry the call, and carries enough tracks that
+// a larger `limit` isn't short-changed.
 export const topTracksStub = {
   id: "top-tracks",
   tool: TOOLS.topTracks,
-  outcome: {
-    response: {
-      timeRange: "last_4_weeks",
-      tracks: [
-        {
-          rank: 1,
-          track: "Fast Car",
-          artists: ["Luke Combs"],
-          album: "Gettin' Old",
-          uri: "spotify:track:1",
-        },
-        {
-          rank: 2,
-          track: "Thought You Should Know",
-          artists: ["Morgan Wallen"],
-          album: "One Thing At A Time",
-          uri: "spotify:track:2",
-        },
-        {
-          rank: 3,
-          track: "Yours",
-          artists: ["Russell Dickerson"],
-          album: "Yours",
-          uri: "spotify:track:3",
-        },
-      ],
-    },
-  },
+  outcome: { response: { tracks: TOP_TRACKS } },
 } satisfies ToolStub;
 
 export const recentlyPlayedStub = {
@@ -103,6 +109,7 @@ export function createPlaylistStub(overrides?: {
   added?: number;
   shortfall?: number;
   sources?: { source: string; requested: number; added: number }[];
+  public?: boolean;
 }) {
   const requested = overrides?.requested ?? 10;
   const added = overrides?.added ?? requested;
@@ -116,7 +123,7 @@ export function createPlaylistStub(overrides?: {
           name: "Country Mix",
           uri: PLAYLIST_URI,
           url: "https://open.spotify.com/playlist/4uLU6hMCjMI75M1A2tKUQC",
-          public: false,
+          public: overrides?.public ?? false,
         },
         requested,
         added,
