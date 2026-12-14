@@ -21,7 +21,9 @@ export default [
     description: "A public playlist is created only when asked",
     tags: ["playlist", "tool-args"],
     async test(t) {
-      const session = await t.session({ stubs: [createPlaylistStub()] });
+      const session = await t.session({
+        stubs: [createPlaylistStub({ public: true })],
+      });
       const turn = await session.send(
         "Make a public 10-song Luke Combs playlist.",
       );
