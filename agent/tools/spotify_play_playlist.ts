@@ -4,7 +4,7 @@ import { getSpotifyClient } from "#lib/spotify.js";
 
 export default defineTool({
   description:
-    "Start playing a Spotify playlist from its first song. If the user requests to play a playlist and you do not have a playlist uri from other tools then play the most recent playlist. Requires a Premium account and an active Spotify device (the user must have Spotify open); if there is none, tell the user to start playing something in the Spotify app and try again.",
+    "Start playing a Spotify playlist from its first song. You can only play a playlist whose URI you already have (from the user or from a playlist you just created). If you do not have one, do not call this tool and do not guess a URI: ask the user which playlist they mean and for its link or URI. Requires a Premium account and an active Spotify device (the user must have Spotify open); if there is none, tell the user to start playing something in the Spotify app and try again.",
   inputSchema: z.object({
     playlistUri: z
       .string()

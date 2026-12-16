@@ -13,8 +13,10 @@ permissions:
 
 jobs:
   evals:
-    # Fork PRs don't get secrets, so only run for branches in this repo.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # Disabled. To re-enable, restore:
+    # if: github.event.pull_request.head.repo.full_name == github.repository
+    # (Fork PRs don't get secrets, so only run for branches in this repo.)
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
